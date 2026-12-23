@@ -151,8 +151,8 @@ jobs:
           # MUSI byc int 1. String "portrait" Godot ignoruje i APK startuje
           # w poziomie (Landscape=0) mimo presetu.
           grep -qx "window/handheld/orientation=1" project.godot
-          grep -q "permissions/camera=true" export_presets.cfg
-          echo "Orientacja APK: portrait OK (preset + project.godot int 1)"
+          grep -q "permissions/camera=false" export_presets.cfg
+          echo "Orientacja APK: portrait OK, bez uprawnienia CAMERA (galeria przez natywny picker)"
 
       - name: Self-test logiki
         run: |
@@ -296,9 +296,9 @@ jobs:
           if any(o is not None and o not in portrait_values for o in activities):
               sys.exit("::error::Manifest APK ma activity nie w pionie (landscape/sensor/brak)!")
           print("Manifest APK: portrait OK")
-          if not any("CAMERA" in x for x in strings):
-              sys.exit("::error::Brak uprawnienia CAMERA w manifeście APK!")
-          print("Manifest APK: CAMERA OK")
+          if any("android.permission.CAMERA" in x for x in strings):
+              sys.exit("::error::Manifest APK nadal ma uprawnienie CAMERA!")
+          print("Manifest APK: bez CAMERA OK (zdjecie z galerii)")
           PY
 
       - name: Artefakt (kopia zapasowa buildu)
@@ -329,7 +329,7 @@ jobs:
             - Dziś: data, suma kcal, śniadanie / przekąska / obiad / drugie danie / przekąska 2 / kolacja
             - Plus w prawym dolnym rogu: nazwa, kalorie jednej porcji, porcje, Zapisz
             - Historia poprzednich dni tylko do oglądania, bez edycji
-            - Zdjęcie jedzenia aparatem telefonu zamiast ikony emoji (miniatury)
+            - Zdjęcie jedzenia wybierane z galerii telefonu (miniatury), bez aparatu
 
             Pobierz **KalorieDnia.apk** poniżej. Instalacja wymaga zgody na aplikacje z nieznanych źródeł (i ewentualnie Family Link).
             Commit: ${{ github.sha }}
