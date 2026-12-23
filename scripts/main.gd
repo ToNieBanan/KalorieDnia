@@ -293,17 +293,37 @@ func _field(placeholder: String, text: String, number: bool = false) -> LineEdit
 
 func _category_picker(selected: int) -> OptionButton:
 	var ob := OptionButton.new()
-	ob.custom_minimum_size = Vector2(0, 84)
-	ob.add_theme_font_size_override("font_size", 32)
+	ob.custom_minimum_size = Vector2(0, 112)
+	ob.add_theme_font_size_override("font_size", 40)
 	ob.add_theme_color_override("font_color", WHITE)
-	ob.add_theme_stylebox_override("normal", _style(CARD, 20))
-	ob.add_theme_stylebox_override("hover", _style(CARD2, 20))
-	ob.add_theme_stylebox_override("pressed", _style(CARD2, 20))
+	ob.add_theme_color_override("font_hover_color", WHITE)
+	ob.add_theme_color_override("font_pressed_color", YELLOW)
+	ob.add_theme_stylebox_override("normal", _style(CARD, 24))
+	ob.add_theme_stylebox_override("hover", _style(CARD2, 24))
+	ob.add_theme_stylebox_override("pressed", _style(CARD2, 24))
 	ob.focus_mode = Control.FOCUS_NONE
 	for i in MEALS.size():
 		ob.add_item("%s  %s" % [MEAL_ICONS[i], MEALS[i]], i)
 	ob.selected = selected
+	# Rozwijane menu kategorii: duze napisy i duze pola do klikania palcem
+	var popup := ob.get_popup()
+	popup.add_theme_font_size_override("font_size", 42)
+	popup.add_theme_color_override("font_color", WHITE)
+	popup.add_theme_color_override("font_hover_color", YELLOW)
+	popup.add_theme_color_override("font_separator_color", MUTED)
+	popup.add_theme_stylebox_override("panel", _style(CARD, 24))
+	popup.add_theme_stylebox_override("hover", _style(CARD2, 18))
+	popup.add_theme_constant_override("v_separation", 26)
+	popup.add_theme_constant_override("item_start_padding", 28)
+	popup.add_theme_constant_override("item_end_padding", 28)
 	return ob
+
+func _back_button(target: String) -> Button:
+	# Duza, wyrazna strzalka wstecz w karcie - latwa do trafienia palcem
+	var back := _button("←", CARD, YELLOW, 64, 28)
+	back.custom_minimum_size = Vector2(112, 96)
+	back.pressed.connect(func() -> void: view = target; _refresh())
+	return back
 
 # ---------- baza ----------
 func _build_base() -> void:
@@ -316,7 +336,7 @@ func _build_base() -> void:
 	margin.add_theme_constant_override("margin_left", 30)
 	margin.add_theme_constant_override("margin_right", 30)
 	margin.add_theme_constant_override("margin_top", 34)
-	margin.add_theme_constant_override("margin_bottom", 20)
+	margin.add_theme_constant_override("margin_bottom", 6)
 	add_child(margin)
 	root = VBoxContainer.new()
 	root.add_theme_constant_override("separation", 16)
@@ -325,7 +345,7 @@ func _build_base() -> void:
 	fab = _button("+", YELLOW, Color.BLACK, 64, 60)
 	fab.custom_minimum_size = Vector2(118, 118)
 	fab.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	fab.position = Vector2(-150, -268)
+	fab.position = Vector2(-150, -254)
 	fab.size = Vector2(118, 118)
 	fab.pressed.connect(_on_fab)
 	add_child(fab)
@@ -366,8 +386,8 @@ func _bottom_nav(active: String) -> void:
 	for it in items:
 		var is_active: bool = it[0] == active
 		var b := _button("%s\n%s" % [it[1], it[2]], CARD if is_active else BG,
-			YELLOW if is_active else MUTED, 26, 20)
-		b.custom_minimum_size = Vector2(0, 104)
+			YELLOW if is_active else MUTED, 29, 20)
+		b.custom_minimum_size = Vector2(0, 112)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var target: String = it[0]
 		b.pressed.connect(func() -> void: view = target; _refresh())
@@ -463,15 +483,14 @@ func _screen_day() -> void:
 func _screen_add() -> void:
 	var head := HBoxContainer.new()
 	root.add_child(head)
-	var back := _button("←", BG, WHITE, 40, 20)
-	back.custom_minimum_size = Vector2(76, 76)
-	back.pressed.connect(func() -> void: view = "day"; _refresh())
-	head.add_child(back)
+	head.add_child(_back_button("day"))
 	var ht := _label("Dodaj posiłek", 38, WHITE, HORIZONTAL_ALIGNMENT_CENTER)
 	ht.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ht.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	head.add_child(ht)
-	head.add_child(_label("      ", 38))
+	var spacer := _label("", 38)
+	spacer.custom_minimum_size = Vector2(112, 0)
+	head.add_child(spacer)
 	var v := _scroll_box()
 	var icon_now := "🥞"
 	if add_food_idx >= 0 and add_food_idx < foods.size():
@@ -602,15 +621,14 @@ func _screen_foods() -> void:
 func _screen_create() -> void:
 	var head := HBoxContainer.new()
 	root.add_child(head)
-	var back := _button("←", BG, WHITE, 40, 20)
-	back.custom_minimum_size = Vector2(76, 76)
-	back.pressed.connect(func() -> void: view = "foods"; _refresh())
-	head.add_child(back)
+	head.add_child(_back_button("foods"))
 	var ht := _label("Utwórz jedzenie", 38, WHITE, HORIZONTAL_ALIGNMENT_CENTER)
 	ht.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ht.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	head.add_child(ht)
-	head.add_child(_label("      ", 38))
+	var spacer := _label("", 38)
+	spacer.custom_minimum_size = Vector2(112, 0)
+	head.add_child(spacer)
 	var v := _scroll_box()
 	v.add_child(_label(create_icon, 100, WHITE, HORIZONTAL_ALIGNMENT_CENTER))
 	v.add_child(_label("Ikona jedzenia:", 28, MUTED))
@@ -794,7 +812,8 @@ func _shots() -> void:
 	]}
 	var plan := [["day", "podglad-dzien.png"], ["add", "podglad-dodaj.png"],
 		["foods", "podglad-jedzenie.png"], ["stats", "podglad-statystyki.png"],
-		["add_ing", "podglad-skladniki.png"], ["create_ing", "podglad-tworzenie-skladniki.png"]]
+		["add_ing", "podglad-skladniki.png"], ["create_ing", "podglad-tworzenie-skladniki.png"],
+		["create_cat", "podglad-kategoria.png"]]
 	for step in plan:
 		view = step[0]
 		if view == "add":
@@ -815,8 +834,23 @@ func _shots() -> void:
 			create_icon = "🍗"
 			create_ingredients = [{"name": "ziemniaki", "kcal": "180"},
 				{"name": "mięso", "kcal": "200"}, {"name": "mizeria", "kcal": "40"}]
+		var open_cat := view == "create_cat"
+		if open_cat:
+			view = "create"
+			create_name = "Naleśniki"
+			create_kcal = "350"
+			create_category = 0
+			create_icon = "🥞"
+			create_ingredients = []
 		_refresh()
 		await RenderingServer.frame_post_draw
+		if open_cat:
+			for node in find_children("*", "ScrollContainer", true, false):
+				(node as ScrollContainer).scroll_vertical = 100000
+			await RenderingServer.frame_post_draw
+			for node in find_children("*", "OptionButton", true, false):
+				(node as OptionButton).show_popup()
+			await RenderingServer.frame_post_draw
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png("res://" + step[1])
 		print("SHOT ", step[1])
@@ -875,6 +909,15 @@ func _self_test() -> void:
 	# danie bez skladnikow dalej jak wczesniej (jedna porcja kcal)
 	ok = ok and add_entry_from_food(0, "Obiad", 1)
 	ok = ok and total_for(today_key) == 300 + 380 + 420 + 300
+	# 3 poprawki: duze menu kategorii, duza strzalka wstecz
+	var picker := _category_picker(0)
+	ok = ok and picker.custom_minimum_size.y >= 110
+	ok = ok and picker.get_popup().get_theme_font_size("font_size") >= 40
+	ok = ok and picker.get_popup().get_theme_constant("v_separation") >= 20
+	picker.free()
+	var back_btn := _back_button("day")
+	ok = ok and back_btn.custom_minimum_size.x >= 110 and back_btn.custom_minimum_size.y >= 90
+	back_btn.free()
 	_load_data()
 	view = "day"
 	_refresh()
