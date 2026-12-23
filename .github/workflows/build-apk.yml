@@ -1,0 +1,330 @@
+# KalorieDnia - eksport APK Godot 4.7.2 i publikacja w Releases v1.0
+# i publikacja w Releases pod tagiem v1.0.
+name: Build KalorieDnia.apk (Godot 4.7.2)
+
+"on":
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-exe-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GODOT_VERSION: 4.7.2-stable
+  GODOT_TEMPLATES_VERSION: 4.7.2.stable
+
+jobs:
+  build-android:
+    name: Eksport Android APK + publikacja v1.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Pobierz kod
+        uses: actions/checkout@v4
+
+      - name: JDK 17 (wymaganie eksportu Android Godot 4.x)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # UWAGA: bez jawnej listy pakietów setup-android v3 próbuje instalować
+      # przestarzały pakiet "tools", którego sdkmanager już nie znajduje
+      # (Failed to find package 'tools'). Lista jawna, bez "tools".
+      # Godot 4.7.2 celuje w API 36 / build-tools 36.1.0, starsze wersje
+      # zostają dla zgodności szablonu eksportu bez Gradle.
+      - name: Android SDK (pakiety jawne, bez przestarzałego tools)
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: >-
+            cmdline-tools;latest
+            platform-tools
+            build-tools;34.0.0
+            build-tools;35.0.1
+            build-tools;36.1.0
+            platforms;android-34
+            platforms;android-35
+            platforms;android-36
+            cmake;3.10.2.4988404
+            ndk;29.0.14206865
+
+      - name: Weryfikacja Android SDK i JDK
+        run: |
+          set -euo pipefail
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$ANDROID_SDK_ROOT"
+          test -x "$ANDROID_SDK_ROOT/platform-tools/adb"
+          test -x "$ANDROID_SDK_ROOT/build-tools/36.1.0/apksigner"
+          test -n "${JAVA_HOME:-}"
+          java -version
+          echo "JAVA_HOME=$JAVA_HOME ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          yes | sdkmanager --licenses >/dev/null || true
+
+      - name: Cache pobrań Godota (edytor + export templates)
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/godot-downloads
+          key: godot-4.7.2-stable-linux-x86_64-templates-android-v1
+
+      - name: Pobierz Godot 4.7.2 i export templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/godot-downloads
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}"
+          curl -fL --retry 5 --retry-delay 5 \
+            -o ~/godot-downloads/Godot_v${GODOT_VERSION}_linux.x86_64.zip \
+            "${base}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          curl -fL --retry 5 --retry-delay 5 \
+            -o ~/godot-downloads/Godot_v${GODOT_VERSION}_export_templates.tpz \
+            "${base}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+
+      - name: Zainstaluj Godota i templates
+        run: |
+          set -euo pipefail
+          mkdir -p ~/godot-bin
+          unzip -q -o ~/godot-downloads/Godot_v${GODOT_VERSION}_linux.x86_64.zip -d ~/godot-bin
+          godot_bin="$HOME/godot-bin/Godot_v${GODOT_VERSION}_linux.x86_64"
+          chmod +x "$godot_bin"
+          echo "GODOT=$godot_bin" >> "$GITHUB_ENV"
+          templates_dir="$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATES_VERSION}"
+          mkdir -p "$templates_dir" /tmp/godot-templates
+          unzip -q -o ~/godot-downloads/Godot_v${GODOT_VERSION}_export_templates.tpz -d /tmp/godot-templates
+          cp -a /tmp/godot-templates/templates/. "$templates_dir/"
+          test -f "$templates_dir/android_release.apk"
+          "$godot_bin" --version
+
+      - name: Debug keystore generowany w CI + ustawienia edytora Godota
+        run: |
+          set -euo pipefail
+          keystore="$GITHUB_WORKSPACE/debug.keystore"
+          keytool -genkeypair -v \
+            -keystore "$keystore" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          # Preset ma placeholder; podstawiamy absolutną ścieżkę keystore'a z CI.
+          sed -i "s|__DEBUG_KEYSTORE__|$keystore|g" export_presets.cfg
+          grep -n "keystore/" export_presets.cfg
+          if grep -q "__DEBUG_KEYSTORE__" export_presets.cfg; then
+            echo "::error::Placeholder keystore nie został podmieniony."
+            exit 1
+          fi
+          test -s "$keystore"
+          keytool -list -keystore "$keystore" -storepass android -alias androiddebugkey >/dev/null
+          mkdir -p "$HOME/.config/godot"
+          for f in editor_settings-4.7.tres editor_settings-4.tres; do
+            cat > "$HOME/.config/godot/$f" <<SETTINGS
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
+          export/android/debug_keystore = "$keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          SETTINGS
+          done
+          echo "JAVA_HOME=$JAVA_HOME ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+
+      - name: Import projektu (headless)
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/import-android.log"
+          timeout 600 "$GODOT" --headless --path . --import 2>&1 | tee "$log"
+          if grep -qE 'SCRIPT ERROR|Parse Error|Failed loading resource|Failed to load script' "$log"; then
+            echo "::error::Import zgłosił błędy (log powyżej)."
+            exit 1
+          fi
+
+      - name: Bramka orientacji pionowej (portrait)
+        run: |
+          set -euo pipefail
+          grep -q "screen/orientation=1" export_presets.cfg
+          # MUSI byc int 1. String "portrait" Godot ignoruje i APK startuje
+          # w poziomie (Landscape=0) mimo presetu.
+          grep -qx "window/handheld/orientation=1" project.godot
+          echo "Orientacja APK: portrait OK (preset + project.godot int 1)"
+
+      - name: Self-test logiki
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/selftest.log"
+          timeout 120 "$GODOT" --headless --path . -- --self-test >"$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -q "KALORIEDNIA SELF-TEST OK" "$log"
+          if grep -qE 'SCRIPT ERROR|Parse Error' "$log"; then exit 1; fi
+
+      - name: Eksport KalorieDnia.apk (Android, release, arm64)
+        env:
+          # Zapasowo obok editor_settings i presetu: ścieżki keystore z CI.
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ github.workspace }}/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ github.workspace }}/debug.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: android
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          log="$RUNNER_TEMP/export-android.log"
+          timeout 900 "$GODOT" --headless --path . --export-release "Android" "$GITHUB_WORKSPACE/build/KalorieDnia.apk" 2>&1 | tee "$log"
+          if grep -qE 'SCRIPT ERROR|Parse Error|Failed loading resource|Failed to load script' "$log"; then
+            echo "::error::Eksport Android zgłosił błędy (log powyżej)."
+            exit 1
+          fi
+
+      - name: Weryfikacja KalorieDnia.apk
+        run: |
+          set -euo pipefail
+          # Twarda bramka: plik istnieje, rozmiar i podpis apksigner.
+          test -f build/KalorieDnia.apk
+          size=$(stat -c%s build/KalorieDnia.apk)
+          echo "Rozmiar KalorieDnia.apk: $size bajtów"
+          if [ "$size" -lt 5000000 ]; then
+            echo "::error::KalorieDnia.apk jest podejrzanie mały ($size bajtów)."
+            exit 1
+          fi
+          "$ANDROID_SDK_ROOT/build-tools/36.1.0/apksigner" verify --verbose build/KalorieDnia.apk
+          # Twarda bramka: integralność ZIP i kluczowe wpisy APK (manifest,
+          # kod i biblioteka natywna arm64) — bez polegania na aapt.
+          python3 - <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile("build/KalorieDnia.apk") as z:
+              bad = z.testzip()
+              if bad:
+                  sys.exit(f"Uszkodzony wpis w APK: {bad}")
+              names = z.namelist()
+          for required in ("AndroidManifest.xml", "classes.dex"):
+              if required not in names:
+                  sys.exit(f"Brak {required} w APK")
+          if not any(n.startswith("lib/arm64-v8a/") and n.endswith(".so") for n in names):
+              sys.exit("Brak biblioteki natywnej lib/arm64-v8a/*.so w APK")
+          print(f"APK ZIP OK, wpisów: {len(names)}")
+          PY
+          # Miękka bramka: badging tylko informacyjnie. aapt z build-tools
+          # 36.1.0 nie czyta manifestu Godota (android:required nie jest
+          # liczbą całkowitą), więc próbujemy aapt2, potem apkanalyzer,
+          # a porażka narzędzia to ostrzeżenie, nie blokada publikacji.
+          badging="$RUNNER_TEMP/badging.txt"
+          if "$ANDROID_SDK_ROOT/build-tools/36.1.0/aapt2" dump badging build/KalorieDnia.apk > "$badging" 2>"$RUNNER_TEMP/badging.err"; then
+            head -5 "$badging"
+            if ! grep -q "package: name='pl.kaloriednia.app'" "$badging"; then
+              echo "::error::APK ma inny package niż pl.kaloriednia.app."
+              exit 1
+            fi
+          elif command -v apkanalyzer >/dev/null 2>&1 && apkanalyzer manifest application-id build/KalorieDnia.apk > "$badging" 2>>"$RUNNER_TEMP/badging.err"; then
+            cat "$badging"
+            if ! grep -qx "pl.kaloriednia.app" "$badging"; then
+              echo "::error::APK ma inny package niż pl.kaloriednia.app."
+              exit 1
+            fi
+          else
+            echo "::warning::aapt2/apkanalyzer nie odczytały manifestu Godota (nie blokuje publikacji; podpis i rozmiar OK)."
+            cat "$RUNNER_TEMP/badging.err" || true
+          fi
+          sha256sum build/KalorieDnia.apk
+          ls -lh build/
+
+      - name: Bramka manifestu - screenOrientation=portrait w APK
+        run: |
+          set -euo pipefail
+          # Parsujemy binarny AndroidManifest.xml z APK i wymagamy
+          # android:screenOrientation=1 (portrait) na activity, bez zadnej
+          # activity w poziomie. Sam grep w presetach NIE wystarcza.
+          python3 - <<'PY'
+          import struct, sys, zipfile
+          with zipfile.ZipFile("build/KalorieDnia.apk") as z:
+              data = z.read("AndroidManifest.xml")
+          strings, resmap, activities = [], [], []
+          off = 8
+          while off < len(data):
+              ctype, hsize, csize = struct.unpack_from("<HHI", data, off)
+              if csize <= 0:
+                  break
+              if ctype == 0x0001:
+                  count, _sc, flags, strings_start, _ss = struct.unpack_from("<IIIII", data, off + 8)
+                  utf8 = bool(flags & 0x100)
+                  offsets = [struct.unpack_from("<I", data, off + hsize + i * 4)[0] for i in range(count)]
+                  base = off + strings_start
+                  for o in offsets:
+                      p = base + o
+                      if utf8:
+                          def read_len(p):
+                              b = data[p]
+                              return (((b & 0x7F) << 8) | data[p + 1], p + 2) if b & 0x80 else (b, p + 1)
+                          _l, p = read_len(p)
+                          ln, p = read_len(p)
+                          strings.append(data[p:p + ln].decode("utf-8", "replace"))
+                      else:
+                          ln = struct.unpack_from("<H", data, p)[0]
+                          p += 2
+                          if ln & 0x8000:
+                              ln = ((ln & 0x7FFF) << 16) | struct.unpack_from("<H", data, p)[0]
+                              p += 2
+                          strings.append(data[p:p + ln * 2].decode("utf-16-le", "replace"))
+              elif ctype == 0x0180:
+                  n = (csize - hsize) // 4
+                  resmap = [struct.unpack_from("<I", data, off + hsize + i * 4)[0] for i in range(n)]
+              elif ctype == 0x0102:
+                  _line, _com, _ns, name, astart, asize, acount, _i, _c, _s = struct.unpack_from("<IIIIHHHHHH", data, off + 8)
+                  el = strings[name] if name < len(strings) else str(name)
+                  if el in ("activity", "activity-alias"):
+                      orient = None
+                      for i in range(acount):
+                          aoff = off + 16 + astart + i * asize
+                          _ans, aname, _araw, _ts, _tr, _tt, tdata = struct.unpack_from("<IIIHBBI", data, aoff)
+                          rid = resmap[aname] if aname < len(resmap) else None
+                          if rid == 0x0101001E:  # android:screenOrientation
+                              orient = tdata if tdata < 0x80000000 else tdata - 0x100000000
+                      activities.append(orient)
+              off += csize
+          print("screenOrientation activity w manifeście:", activities,
+                "(1=portrait, 7=sensorPortrait, 9=reversePortrait, 12=userPortrait; 0=landscape)")
+          # Godot moze zapisac portrait jako userPortrait (12) - to tez pion.
+          portrait_values = (1, 7, 9, 12)
+          if not activities or not any(o in portrait_values for o in activities):
+              sys.exit("::error::Brak android:screenOrientation=portrait w manifeście APK!")
+          if any(o is not None and o not in portrait_values for o in activities):
+              sys.exit("::error::Manifest APK ma activity nie w pionie (landscape/sensor/brak)!")
+          print("Manifest APK: portrait OK")
+          PY
+
+      - name: Artefakt (kopia zapasowa buildu)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KalorieDnia-apk
+          path: build/KalorieDnia.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publikacja APK w tym samym Releases v1.0 (obok exe)
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v1.0
+          name: KalorieDnia v1.0
+          draft: false
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          append_body: true
+          files: build/KalorieDnia.apk
+          body: |
+            ## KalorieDnia v1.0
+
+            Pionowa aplikacja APK: dziennik posiłków i kalorii tylko dla Mateusza.
+
+            - Dziś: data, suma kcal, śniadanie / przekąska / obiad / drugie danie / przekąska 2 / kolacja
+            - Plus w prawym dolnym rogu: nazwa, kalorie jednej porcji, porcje, Zapisz
+            - Historia poprzednich dni tylko do oglądania, bez edycji
+
+            Pobierz **KalorieDnia.apk** poniżej. Instalacja wymaga zgody na aplikacje z nieznanych źródeł (i ewentualnie Family Link).
+            Commit: ${{ github.sha }}
