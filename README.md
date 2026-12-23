@@ -22,3 +22,6 @@ Czarno-żółty wygląd, 3 ekrany jak na grafice.
 
 Pobierz `KalorieDnia.apk` z Releases. Instalacja wymaga zgody na aplikacje
 z nieznanych źródeł (i ewentualnie Family Link).
+
+- Galeria: siatka zdjęć z aparatu/galerii (DCIM/Camera), nie foldery plików.
+- Po wejściu aplikacja sprawdza `version.json` w repo i pokazuje powiadomienie o aktualizacji z przyciskiem pobrania nowego APK z GitHub Releases.
