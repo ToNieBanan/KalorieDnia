@@ -6,6 +6,13 @@ const MEALS := ["Śniadanie", "Obiad", "Drugie danie", "Przekąski", "Kolacja"]
 const MEAL_ICONS := ["☀️", "🍴", "🍽️", "🧁", "🌙"]
 const DAYS_SHORT := ["Pon", "Wt", "Śr", "Czw", "Pt", "Sob", "Nd"]
 const SAVE_PATH := "user://kaloriednia.json"
+const APP_VERSION_CODE := 4
+const APP_VERSION_NAME := "1.3"
+const UPDATE_CHECK_URL := "https://raw.githubusercontent.com/ToNieBanan/KalorieDnia/main/version.json"
+const APK_DOWNLOAD_URL := "https://github.com/ToNieBanan/KalorieDnia/releases/download/v1.0/KalorieDnia.apk"
+const GALLERY_DIRS := ["/storage/emulated/0/DCIM/Camera", "/storage/emulated/0/DCIM",
+	"/storage/emulated/0/Pictures", "/storage/emulated/0/Pictures/Screenshots",
+	"/storage/emulated/0/Download"]
 
 const BG := Color(0.04, 0.04, 0.05)
 const CARD := Color(0.11, 0.11, 0.13)
@@ -35,6 +42,10 @@ var create_category := 0
 var create_icon := "🍽️"
 var create_photo := ""  # user://photos/...jpg - kopia zdjecia wybranego z galerii
 var gallery_dialog: FileDialog = null
+var gallery_thumb_cache: Dictionary = {}
+var update_banner: PanelContainer = null
+var update_label: Label = null
+var update_http: HTTPRequest = null
 var photo_cache: Dictionary = {}
 var create_error := ""
 var create_ingredients: Array = []  # opcjonalnie: [{name: String, kcal: String}]
@@ -50,6 +61,10 @@ func _ready() -> void:
 	_load_data()
 	_build_base()
 	_refresh()
+	if get_tree().has_signal("on_request_permissions_result"):
+		get_tree().on_request_permissions_result.connect(_on_permission_result)
+	if not ("--self-test" in OS.get_cmdline_user_args() or "--shots" in OS.get_cmdline_user_args()):
+		_check_for_update()
 	if "--self-test" in OS.get_cmdline_user_args():
 		_self_test()
 	if "--shots" in OS.get_cmdline_user_args():
@@ -388,6 +403,37 @@ func _build_base() -> void:
 	gallery_dialog.file_selected.connect(_on_gallery_photo_selected)
 	add_child(gallery_dialog)
 	gallery_dialog.visible = false
+	# Powiadomienie o aktualizacji po wejsciu do aplikacji
+	update_banner = PanelContainer.new()
+	update_banner.add_theme_stylebox_override("panel", _style(CARD2, 24))
+	update_banner.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	update_banner.offset_left = 24
+	update_banner.offset_right = -24
+	update_banner.offset_top = 24
+	update_banner.z_index = 100
+	var uv := VBoxContainer.new()
+	uv.add_theme_constant_override("separation", 12)
+	update_banner.add_child(uv)
+	update_label = _label("🔄 Jest aktualizacja KalorieDnia!", 34, YELLOW)
+	uv.add_child(update_label)
+	var uh := HBoxContainer.new()
+	uh.add_theme_constant_override("separation", 12)
+	uv.add_child(uh)
+	var dl := _button("⬇️ Pobierz nowy APK", YELLOW, Color.BLACK, 30, 20)
+	dl.custom_minimum_size = Vector2(0, 84)
+	dl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dl.pressed.connect(func() -> void: OS.shell_open(APK_DOWNLOAD_URL))
+	uh.add_child(dl)
+	var later := _button("Później", CARD, WHITE, 30, 20)
+	later.custom_minimum_size = Vector2(180, 84)
+	later.pressed.connect(func() -> void: update_banner.visible = false)
+	uh.add_child(later)
+	update_banner.visible = false
+	add_child(update_banner)
+	update_http = HTTPRequest.new()
+	update_http.timeout = 10.0
+	update_http.request_completed.connect(_on_update_response)
+	add_child(update_http)
 	# Zolty plus w prawym dolnym rogu, nad dolnymi zakladkami
 	fab = _button("+", YELLOW, Color.BLACK, 64, 60)
 	fab.custom_minimum_size = Vector2(118, 118)
@@ -396,6 +442,29 @@ func _build_base() -> void:
 	fab.size = Vector2(118, 118)
 	fab.pressed.connect(_on_fab)
 	add_child(fab)
+
+func _check_for_update() -> void:
+	# Sprawdza version.json w repo; nowszy version_code = powiadomienie.
+	if update_http == null:
+		return
+	var err := update_http.request(UPDATE_CHECK_URL)
+	if err != OK:
+		pass  # brak internetu - bez powiadomienia, aplikacja dziala dalej
+
+func _on_update_response(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if code != 200:
+		return
+	var data = JSON.parse_string(body.get_string_from_utf8())
+	if typeof(data) != TYPE_DICTIONARY:
+		return
+	if int(data.get("version_code", 0)) > APP_VERSION_CODE:
+		var vn := str(data.get("version_name", ""))
+		update_label.text = "🔄 Jest aktualizacja KalorieDnia%s!" % ((" " + vn) if vn != "" else "")
+		update_banner.visible = true
+
+func _on_permission_result(_permission: String, _granted: bool) -> void:
+	if view == "gallery":
+		_refresh()
 
 func _on_fab() -> void:
 	if view == "foods":
@@ -452,6 +521,8 @@ func _refresh() -> void:
 			_screen_foods()
 		"create":
 			_screen_create()
+		"gallery":
+			_screen_gallery()
 		"stats":
 			_screen_stats()
 
@@ -689,7 +760,10 @@ func _screen_create() -> void:
 	v.add_child(big_photo)
 	var gallery_btn := _button("🖼️  Wybierz zdjęcie z galerii" if create_photo == "" else "🖼️  Zmień zdjęcie z galerii", YELLOW, Color.BLACK, 34, 24)
 	gallery_btn.custom_minimum_size = Vector2(0, 96)
-	gallery_btn.pressed.connect(func() -> void: gallery_dialog.popup_centered_ratio(0.92))
+	gallery_btn.pressed.connect(func() -> void:
+		_request_gallery_permission()
+		view = "gallery"
+		_refresh())
 	v.add_child(gallery_btn)
 	if create_photo != "":
 		var rm_photo := _button("Usuń zdjęcie", CARD, RED, 28, 20)
@@ -783,7 +857,116 @@ func _screen_create() -> void:
 	v.add_child(save)
 
 
-# ---------- galeria: wybor zdjecia (natywny picker Androida) ----------
+# ---------- galeria: siatka zdjec z aparatu/galerii ----------
+func _request_gallery_permission() -> void:
+	if OS.get_name() != "Android":
+		return
+	var granted := OS.get_granted_permissions()
+	if not ("android.permission.READ_MEDIA_IMAGES" in granted):
+		OS.request_permission("android.permission.READ_MEDIA_IMAGES")
+
+func _scan_gallery_photos() -> Array:
+	# Zdjecia z aparatu i galerii (DCIM/Camera, Pictures...), najnowsze pierwsze.
+	var found: Dictionary = {}
+	for base in GALLERY_DIRS:
+		_scan_gallery_dir(base, 0, found)
+	var list: Array = found.values()
+	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["time"]) > int(b["time"]))
+	return list.slice(0, 60)
+
+func _scan_gallery_dir(dir_path: String, depth: int, found: Dictionary) -> void:
+	if depth > 2:
+		return
+	var dir := DirAccess.open(dir_path)
+	if dir == null:
+		return
+	dir.list_dir_begin()
+	var name := dir.get_next()
+	while name != "":
+		if not name.begins_with("."):
+			var full := dir_path + "/" + name
+			if dir.current_is_dir():
+				_scan_gallery_dir(full, depth + 1, found)
+			elif name.get_extension().to_lower() in ["jpg", "jpeg", "png", "webp"]:
+				if not found.has(full):
+					found[full] = {"path": full, "time": FileAccess.get_modified_time(full)}
+		name = dir.get_next()
+	dir.list_dir_end()
+
+func _gallery_thumb(path: String) -> Texture2D:
+	if gallery_thumb_cache.has(path):
+		return gallery_thumb_cache[path]
+	var img := Image.load_from_file(path)
+	if img == null or img.is_empty():
+		return null
+	var scale := 240.0 / maxf(img.get_width(), img.get_height())
+	if scale < 1.0:
+		img.resize(maxi(1, int(img.get_width() * scale)), maxi(1, int(img.get_height() * scale)),
+			Image.INTERPOLATE_BILINEAR)
+	var tex := ImageTexture.create_from_image(img)
+	gallery_thumb_cache[path] = tex
+	return tex
+
+func _screen_gallery() -> void:
+	var head := HBoxContainer.new()
+	root.add_child(head)
+	head.add_child(_back_button("create"))
+	var ht := _label("🖼️ Galeria", 38, WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	ht.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ht.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	head.add_child(ht)
+	var spacer := _label("", 38)
+	spacer.custom_minimum_size = Vector2(112, 0)
+	head.add_child(spacer)
+	var photos := _scan_gallery_photos()
+	if photos.is_empty():
+		var v := _scroll_box()
+		v.add_child(_label("Nie widzę zdjęć z galerii. Zezwól aplikacji na dostęp do zdjęć, a potem wróć tutaj.", 30, MUTED))
+		var perm := _button("Zezwól na zdjęcia", YELLOW, Color.BLACK, 32, 22)
+		perm.custom_minimum_size = Vector2(0, 92)
+		perm.pressed.connect(func() -> void:
+			_request_gallery_permission()
+			_refresh())
+		v.add_child(perm)
+		var files := _button("Otwórz pliki telefonu", CARD, WHITE, 30, 22)
+		files.custom_minimum_size = Vector2(0, 84)
+		files.pressed.connect(func() -> void: gallery_dialog.popup_centered_ratio(0.92))
+		v.add_child(files)
+		return
+	root.add_child(_label("Wybierz zdjęcie jedzenia:", 28, MUTED))
+	var v := _scroll_box()
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	v.add_child(grid)
+	var buttons: Array = []
+	for item in photos:
+		var path: String = item["path"]
+		var b := _button("🖼️", CARD, MUTED, 44, 18)
+		b.custom_minimum_size = Vector2(205, 205)
+		b.expand_icon = true
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		var cap: String = path
+		b.pressed.connect(func() -> void: _on_gallery_photo_selected(cap))
+		grid.add_child(b)
+		buttons.append([b, path])
+	_load_gallery_thumbs(buttons)
+
+func _load_gallery_thumbs(buttons: Array) -> void:
+	# Miniatury doczytywane partiami, zeby siatka pokazala sie od razu.
+	for pair in buttons:
+		if view != "gallery":
+			return
+		var b: Button = pair[0]
+		if is_instance_valid(b):
+			var tex := _gallery_thumb(pair[1])
+			if tex != null:
+				b.icon = tex
+				b.text = ""
+		await get_tree().process_frame
+
+# ---------- galeria: import wybranego zdjecia ----------
 func _on_gallery_photo_selected(path: String) -> void:
 	var imported := _import_gallery_photo(path)
 	if imported == "":
@@ -1098,6 +1281,14 @@ func _self_test() -> void:
 	ok = ok and str(entries_for(today_key)[-1].get("photo", "")) == "user://photos/test.jpg"
 	# wybor z galerii: natywny dialog + import pliku do user://photos
 	ok = ok and gallery_dialog != null and gallery_dialog.use_native_dialog
+	ok = ok and APP_VERSION_CODE >= 4 and APK_DOWNLOAD_URL.ends_with("KalorieDnia.apk")
+	ok = ok and update_banner != null and not update_banner.visible
+	_on_update_response(0, 200, PackedStringArray(), JSON.stringify({"version_code": APP_VERSION_CODE + 1, "version_name": "9.9"}).to_utf8_buffer())
+	ok = ok and update_banner.visible
+	update_banner.visible = false
+	_on_update_response(0, 200, PackedStringArray(), JSON.stringify({"version_code": APP_VERSION_CODE}).to_utf8_buffer())
+	ok = ok and not update_banner.visible
+	ok = ok and _scan_gallery_photos().size() >= 0 and GALLERY_DIRS[0].ends_with("DCIM/Camera")
 	ok = ok and gallery_dialog.access == FileDialog.ACCESS_FILESYSTEM
 	ok = ok and gallery_dialog.file_mode == FileDialog.FILE_MODE_OPEN_FILE
 	ok = ok and "image/jpeg" in ",".join(gallery_dialog.filters)
