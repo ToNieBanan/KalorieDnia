@@ -33,11 +33,8 @@ var create_name := ""
 var create_kcal := ""
 var create_category := 0
 var create_icon := "🍽️"
-var create_photo := ""  # user://photos/...jpg zrobione aparatem
-var cam_feed: CameraFeed = null
-var cam_preview: TextureRect = null
-var cam_status: Label = null
-var cam_ready := false
+var create_photo := ""  # user://photos/...jpg - kopia zdjecia wybranego z galerii
+var gallery_dialog: FileDialog = null
 var photo_cache: Dictionary = {}
 var create_error := ""
 var create_ingredients: Array = []  # opcjonalnie: [{name: String, kcal: String}]
@@ -293,10 +290,10 @@ func _photo_texture(path: String) -> Texture2D:
 	return tex
 
 func _photo_thumb(path: String, w: int, h: int) -> Control:
-	# Miniatura zdjecia jedzenia; bez zdjecia duzy aparat jako placeholder
+	# Miniatura zdjecia jedzenia; bez zdjecia placeholder galerii
 	var tex := _photo_texture(path)
 	if tex == null:
-		var l := _label("📷", int(h * 0.55), MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+		var l := _label("🖼️", int(h * 0.55), MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 		l.custom_minimum_size = Vector2(w, h)
 		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		l.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -379,6 +376,18 @@ func _build_base() -> void:
 	root = VBoxContainer.new()
 	root.add_theme_constant_override("separation", 16)
 	margin.add_child(root)
+	# Natywny wybor zdjecia z galerii telefonu (Android SAF picker).
+	# ACCESS_FILESYSTEM + use_native_dialog = systemowy picker, bez uprawnien aparatu.
+	gallery_dialog = FileDialog.new()
+	gallery_dialog.title = "Wybierz zdjęcie z galerii"
+	gallery_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	gallery_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	gallery_dialog.use_native_dialog = true
+	gallery_dialog.filters = PackedStringArray([
+		"*.jpg,*.jpeg,*.png,*.webp;Zdjęcia;image/jpeg,image/png,image/webp"])
+	gallery_dialog.file_selected.connect(_on_gallery_photo_selected)
+	add_child(gallery_dialog)
+	gallery_dialog.visible = false
 	# Zolty plus w prawym dolnym rogu, nad dolnymi zakladkami
 	fab = _button("+", YELLOW, Color.BLACK, 64, 60)
 	fab.custom_minimum_size = Vector2(118, 118)
@@ -434,8 +443,6 @@ func _bottom_nav(active: String) -> void:
 func _refresh() -> void:
 	_clear_root()
 	fab.visible = view == "day" or view == "foods"
-	if view != "camera":
-		_stop_camera()
 	match view:
 		"day":
 			_screen_day()
@@ -447,8 +454,6 @@ func _refresh() -> void:
 			_screen_create()
 		"stats":
 			_screen_stats()
-		"camera":
-			_screen_camera()
 
 # ---------- ekran: Dzien ----------
 func _screen_day() -> void:
@@ -682,16 +687,16 @@ func _screen_create() -> void:
 	var big_photo := _photo_thumb(create_photo, 320, 320)
 	big_photo.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	v.add_child(big_photo)
-	var cam_btn := _button("📷  Zrób zdjęcie aparatem" if create_photo == "" else "📷  Zrób nowe zdjęcie", YELLOW, Color.BLACK, 34, 24)
-	cam_btn.custom_minimum_size = Vector2(0, 96)
-	cam_btn.pressed.connect(func() -> void: view = "camera"; _refresh())
-	v.add_child(cam_btn)
+	var gallery_btn := _button("🖼️  Wybierz zdjęcie z galerii" if create_photo == "" else "🖼️  Zmień zdjęcie z galerii", YELLOW, Color.BLACK, 34, 24)
+	gallery_btn.custom_minimum_size = Vector2(0, 96)
+	gallery_btn.pressed.connect(func() -> void: gallery_dialog.popup_centered_ratio(0.92))
+	v.add_child(gallery_btn)
 	if create_photo != "":
 		var rm_photo := _button("Usuń zdjęcie", CARD, RED, 28, 20)
 		rm_photo.custom_minimum_size = Vector2(0, 72)
 		rm_photo.pressed.connect(func() -> void: create_photo = ""; _refresh())
 		v.add_child(rm_photo)
-	v.add_child(_label("Zdjęcie robisz sam aparatem telefonu i zapisuje się tylko w aplikacji.", 25, MUTED))
+	v.add_child(_label("Zdjęcie wybierasz z galerii telefonu. Kopia zapisuje się tylko w aplikacji.", 25, MUTED))
 	v.add_child(_label("Nazwa produktu", 28, MUTED))
 	var name_field := _field("Naleśniki", create_name)
 	name_field.text_changed.connect(func(t: String) -> void: create_name = t)
@@ -778,171 +783,118 @@ func _screen_create() -> void:
 	v.add_child(save)
 
 
-# ---------- ekran: Aparat (CameraServer, Android Camera2) ----------
-const CAM_SHADER := """
-shader_type canvas_item;
-uniform sampler2D y_tex;
-uniform sampler2D cbcr_tex;
-uniform int mode = 0;
-uniform mat3 feed_mat = mat3(vec3(1.0,0.0,0.0), vec3(0.0,1.0,0.0), vec3(0.0,0.0,1.0));
-void fragment() {
-	vec2 uv = (feed_mat * vec3(UV, 1.0)).xy;
-	if (mode == 0) {
-		COLOR = texture(TEXTURE, uv);
-	} else if (mode == 1) {
-		float y = texture(y_tex, uv).r;
-		vec2 cbcr = texture(cbcr_tex, uv).rg - 0.5;
-		COLOR = vec4(y + 1.402 * cbcr.y, y - 0.344 * cbcr.x - 0.714 * cbcr.y, y + 1.772 * cbcr.x, 1.0);
-	} else {
-		vec3 t = texture(TEXTURE, uv).rgb;
-		float y = t.r;
-		float cb = t.g - 0.5;
-		float cr = t.b - 0.5;
-		COLOR = vec4(y + 1.402 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.772 * cb, 1.0);
-	}
-}
-"""
-
-func _stop_camera() -> void:
-	if cam_feed != null and cam_feed.feed_is_active:
-		cam_feed.feed_is_active = false
-	cam_ready = false
-
-func _screen_camera() -> void:
-	var head := HBoxContainer.new()
-	root.add_child(head)
-	head.add_child(_back_button("create"))
-	var ht := _label("Aparat 📷", 38, WHITE, HORIZONTAL_ALIGNMENT_CENTER)
-	ht.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ht.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	head.add_child(ht)
-	var spacer := _label("", 38)
-	spacer.custom_minimum_size = Vector2(112, 0)
-	head.add_child(spacer)
-	cam_preview = TextureRect.new()
-	cam_preview.custom_minimum_size = Vector2(0, 760)
-	cam_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	cam_preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	cam_preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	cam_preview.clip_contents = true
-	root.add_child(cam_preview)
-	cam_status = _label("Uruchamiam aparat… Zezwól na aparat, jak telefon zapyta.", 28, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
-	root.add_child(cam_status)
-	var shoot := _button("📸  Zrób zdjęcie", YELLOW, Color.BLACK, 38, 28)
-	shoot.custom_minimum_size = Vector2(0, 110)
-	shoot.pressed.connect(_take_photo)
-	root.add_child(shoot)
-	_start_camera()
-
-func _start_camera() -> void:
-	cam_ready = false
-	if OS.has_feature("android"):
-		OS.request_permission("CAMERA")
-	if not CameraServer.camera_feeds_updated.is_connected(_on_feeds_updated):
-		CameraServer.camera_feeds_updated.connect(_on_feeds_updated)
-	CameraServer.monitoring_feeds = true
-	_on_feeds_updated()
-
-func _on_feeds_updated() -> void:
-	if view != "camera" or cam_ready:
-		return
-	var feeds := CameraServer.feeds()
-	if feeds.is_empty():
-		if cam_status != null:
-			cam_status.text = "Nie widzę aparatu. Zezwól na aparat w ustawieniach telefonu i wróć tu jeszcze raz."
-		return
-	# tylna kamera do jedzenia, jak jest
-	cam_feed = feeds[0]
-	for f in feeds:
-		if f.get_position() == CameraFeed.FEED_BACK:
-			cam_feed = f
-			break
-	# format: najwiekszy do 1920 szerokosci, zeby zdjecie bylo ostre, ale nie ogromne
-	var formats := cam_feed.get_formats()
-	var best := -1
-	var best_area := 0
-	for i in formats.size():
-		var w := int(formats[i].get("width", 0))
-		var h := int(formats[i].get("height", 0))
-		if w > 0 and w <= 1920 and w * h > best_area:
-			best_area = w * h
-			best = i
-	if best >= 0:
-		cam_feed.set_format(best, {})
-	if not cam_feed.frame_changed.is_connected(_on_cam_frame):
-		cam_feed.frame_changed.connect(_on_cam_frame)
-	cam_feed.feed_is_active = true
-	if cam_status != null:
-		cam_status.text = "Skieruj aparat na jedzenie i naciśnij Zrób zdjęcie."
-
-func _on_cam_frame() -> void:
-	if view != "camera" or cam_feed == null or cam_preview == null:
-		return
-	if cam_ready:
-		return
-	var datatype := cam_feed.get_datatype()
-	if datatype == CameraFeed.FEED_NOIMAGE:
-		return
-	var tex := CameraTexture.new()
-	tex.camera_feed_id = cam_feed.get_id()
-	var sh := Shader.new()
-	sh.code = CAM_SHADER
-	var mat := ShaderMaterial.new()
-	mat.shader = sh
-	# feed_transform: obrot/lustro aparatu; zamieniamy na mat3 dla UV
-	var t := cam_feed.feed_transform
-	mat.set_shader_parameter("feed_mat", Basis(Vector3(t.x.x, t.y.x, 0), Vector3(t.x.y, t.y.y, 0), Vector3(t.origin.x, t.origin.y, 1)))
-	if datatype == CameraFeed.FEED_YCBCR_SEP:
-		tex.which_feed = CameraServer.FEED_Y_IMAGE
-		var cbcr := CameraTexture.new()
-		cbcr.camera_feed_id = cam_feed.get_id()
-		cbcr.which_feed = CameraServer.FEED_CBCR_IMAGE
-		mat.set_shader_parameter("mode", 1)
-		mat.set_shader_parameter("y_tex", tex)
-		mat.set_shader_parameter("cbcr_tex", cbcr)
-	elif datatype == CameraFeed.FEED_YCBCR:
-		tex.which_feed = CameraServer.FEED_YCBCR_IMAGE
-		mat.set_shader_parameter("mode", 2)
+# ---------- galeria: wybor zdjecia (natywny picker Androida) ----------
+func _on_gallery_photo_selected(path: String) -> void:
+	var imported := _import_gallery_photo(path)
+	if imported == "":
+		create_error = "Nie udało się wczytać tego zdjęcia. Wybierz inne z galerii (JPG, PNG albo WebP)."
 	else:
-		tex.which_feed = CameraServer.FEED_RGBA_IMAGE
-		mat.set_shader_parameter("mode", 0)
-	cam_preview.texture = tex
-	cam_preview.material = mat
-	cam_ready = true
-	if cam_status != null:
-		cam_status.text = "Skieruj aparat na jedzenie i naciśnij Zrób zdjęcie."
-
-func _take_photo() -> void:
-	if not cam_ready or cam_preview == null:
-		if cam_status != null:
-			cam_status.text = "Aparat jeszcze się uruchamia, poczekaj chwilę."
-		return
-	# Zapisujemy to, co widac w podgladzie (z obrotem i konwersja kolorow)
-	await RenderingServer.frame_post_draw
-	var img := get_viewport().get_texture().get_image()
-	var rect := cam_preview.get_global_rect()
-	var view_size := get_viewport().get_visible_rect().size
-	var px := Vector2(img.get_width() / view_size.x, img.get_height() / view_size.y)
-	var crop := img.get_region(Rect2i(rect.position * px, rect.size * px))
-	if crop == null or crop.is_empty():
-		if cam_status != null:
-			cam_status.text = "Nie udało się zrobić zdjęcia, spróbuj jeszcze raz."
-		return
-	# zmniejsz do max 900 px, zeby nie zapychac telefonu
-	var scale := minf(1.0, 900.0 / maxf(crop.get_width(), crop.get_height()))
-	if scale < 1.0:
-		crop.resize(int(crop.get_width() * scale), int(crop.get_height() * scale), Image.INTERPOLATE_LANCZOS)
-	DirAccess.make_dir_recursive_absolute("user://photos")
-	var path := "user://photos/food_%d.jpg" % int(Time.get_unix_time_from_system() * 1000.0)
-	if crop.save_jpg(path, 0.85) != OK:
-		if cam_status != null:
-			cam_status.text = "Nie udało się zapisać zdjęcia."
-		return
-	photo_cache.erase(path)
-	create_photo = path
-	_stop_camera()
+		create_photo = imported
+		create_error = ""
 	view = "create"
 	_refresh()
+
+func _import_gallery_photo(path: String) -> String:
+	# Na Androidzie natywny picker zwraca content:// URI. Czytamy bajty przez
+	# FileAccess (Godot obsluguje SAF) i zapisujemy zmniejszona kopie w user://,
+	# zeby miniatura dzialala tez po zamknieciu aplikacji.
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var length := f.get_length()
+	if length <= 0 or length > 40 * 1024 * 1024:
+		return ""
+	var bytes := f.get_buffer(length)
+	var img := Image.new()
+	var err := ERR_INVALID_DATA
+	if bytes.size() >= 3 and bytes[0] == 0xFF and bytes[1] == 0xD8:
+		err = img.load_jpg_from_buffer(bytes)
+		if err == OK:
+			_apply_exif_orientation(img, _jpeg_exif_orientation(bytes))
+	elif bytes.size() >= 8 and bytes[0] == 0x89 and bytes[1] == 0x50:
+		err = img.load_png_from_buffer(bytes)
+	elif bytes.size() >= 12 and bytes.slice(0, 4).get_string_from_ascii() == "RIFF" \
+			and bytes.slice(8, 12).get_string_from_ascii() == "WEBP":
+		err = img.load_webp_from_buffer(bytes)
+	if err != OK or img.is_empty():
+		return ""
+	if img.get_format() != Image.FORMAT_RGB8:
+		img.convert(Image.FORMAT_RGB8)
+	var scale := minf(1.0, 900.0 / maxf(img.get_width(), img.get_height()))
+	if scale < 1.0:
+		img.resize(maxi(1, int(img.get_width() * scale)), maxi(1, int(img.get_height() * scale)),
+			Image.INTERPOLATE_LANCZOS)
+	DirAccess.make_dir_recursive_absolute("user://photos")
+	var out := "user://photos/food_%d.jpg" % int(Time.get_unix_time_from_system() * 1000.0)
+	if img.save_jpg(out, 0.85) != OK:
+		return ""
+	photo_cache.erase(out)
+	return out
+
+func _jpeg_exif_orientation(bytes: PackedByteArray) -> int:
+	# Minimalny odczyt orientacji EXIF z JPEG (tag 0x0112), zeby zdjecia
+	# z galerii nie byly obrocane bokiem.
+	var i := 2
+	while i + 4 <= bytes.size():
+		if bytes[i] != 0xFF:
+			return 1
+		var marker := bytes[i + 1]
+		if marker == 0xDA or marker == 0xD9:
+			return 1
+		var seg_len := (bytes[i + 2] << 8) | bytes[i + 3]
+		if seg_len < 2 or i + 2 + seg_len > bytes.size():
+			return 1
+		if marker == 0xE1 and seg_len >= 14 and bytes.slice(i + 4, i + 8).get_string_from_ascii() == "Exif" \
+				and bytes[i + 8] == 0 and bytes[i + 9] == 0:
+			return _tiff_orientation(bytes, i + 10)
+		i += 2 + seg_len
+	return 1
+
+func _tiff_orientation(bytes: PackedByteArray, tiff: int) -> int:
+	if tiff + 8 > bytes.size():
+		return 1
+	var little := bytes[tiff] == 0x49 and bytes[tiff + 1] == 0x49
+	var big := bytes[tiff] == 0x4D and bytes[tiff + 1] == 0x4D
+	if not little and not big:
+		return 1
+	var u16 := func(off: int) -> int:
+		return (bytes[off] | (bytes[off + 1] << 8)) if little else ((bytes[off] << 8) | bytes[off + 1])
+	var u32 := func(off: int) -> int:
+		return (bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16) | (bytes[off + 3] << 24)) if little \
+			else ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3])
+	if int(u16.call(tiff + 2)) != 42:
+		return 1
+	var ifd: int = tiff + int(u32.call(tiff + 4))
+	if ifd + 2 > bytes.size():
+		return 1
+	var count: int = int(u16.call(ifd))
+	for n in count:
+		var entry: int = ifd + 2 + n * 12
+		if entry + 12 > bytes.size():
+			return 1
+		if int(u16.call(entry)) == 0x0112:
+			var value: int = int(u16.call(entry + 8))
+			return value if value >= 1 and value <= 8 else 1
+	return 1
+
+func _apply_exif_orientation(img: Image, orientation: int) -> void:
+	match orientation:
+		2:
+			img.flip_x()
+		3:
+			img.rotate_180()
+		4:
+			img.flip_y()
+		5:
+			img.flip_x()
+			img.rotate_90(CLOCKWISE)
+		6:
+			img.rotate_90(CLOCKWISE)
+		7:
+			img.flip_x()
+			img.rotate_90(COUNTERCLOCKWISE)
+		8:
+			img.rotate_90(COUNTERCLOCKWISE)
 
 # ---------- ekran: Statystyki ----------
 func _screen_stats() -> void:
@@ -1028,7 +980,7 @@ func _shots() -> void:
 	var plan := [["day", "podglad-dzien.png"], ["add", "podglad-dodaj.png"],
 		["foods", "podglad-jedzenie.png"], ["stats", "podglad-statystyki.png"],
 		["add_ing", "podglad-skladniki.png"], ["create_ing", "podglad-tworzenie-skladniki.png"],
-		["create_cat", "podglad-kategoria.png"], ["create_photo", "podglad-zdjecie.png"], ["camera", "podglad-aparat.png"]]
+		["create_cat", "podglad-kategoria.png"], ["create_photo", "podglad-zdjecie.png"]]
 	for step in plan:
 		view = step[0]
 		if view == "add":
@@ -1070,7 +1022,7 @@ func _shots() -> void:
 			for node in find_children("*", "ScrollContainer", true, false):
 				(node as ScrollContainer).scroll_vertical = 100000
 			await RenderingServer.frame_post_draw
-			for node in find_children("*", "OptionButton", true, false):
+			for node in root.find_children("*", "OptionButton", true, false):
 				(node as OptionButton).show_popup()
 			await RenderingServer.frame_post_draw
 		await RenderingServer.frame_post_draw
@@ -1131,7 +1083,7 @@ func _self_test() -> void:
 	# danie bez skladnikow dalej jak wczesniej (jedna porcja kcal)
 	ok = ok and add_entry_from_food(0, "Obiad", 1)
 	ok = ok and total_for(today_key) == 300 + 380 + 420 + 300
-	# zdjecie aparatem: zapisane przy jedzeniu i wpisie dnia
+	# zdjecie z galerii: import kopii, zapisane przy jedzeniu i wpisie dnia
 	view = "foods"
 	DirAccess.make_dir_recursive_absolute("user://photos")
 	var test_img := Image.create(8, 8, false, Image.FORMAT_RGB8)
@@ -1144,6 +1096,20 @@ func _self_test() -> void:
 	view = "add"
 	ok = ok and add_entry_from_food(photo_idx, "Kolacja", 1)
 	ok = ok and str(entries_for(today_key)[-1].get("photo", "")) == "user://photos/test.jpg"
+	# wybor z galerii: natywny dialog + import pliku do user://photos
+	ok = ok and gallery_dialog != null and gallery_dialog.use_native_dialog
+	ok = ok and gallery_dialog.access == FileDialog.ACCESS_FILESYSTEM
+	ok = ok and gallery_dialog.file_mode == FileDialog.FILE_MODE_OPEN_FILE
+	ok = ok and "image/jpeg" in ",".join(gallery_dialog.filters)
+	var gallery_src := Image.create(1200, 600, false, Image.FORMAT_RGB8)
+	gallery_src.fill(Color(0, 0.6, 0.2))
+	ok = ok and gallery_src.save_png("user://photos/gallery-source.png") == OK
+	var imported := _import_gallery_photo("user://photos/gallery-source.png")
+	ok = ok and imported.begins_with("user://photos/food_") and imported.ends_with(".jpg")
+	ok = ok and _photo_texture(imported) != null
+	var imported_img := Image.load_from_file(imported)
+	ok = ok and imported_img != null and imported_img.get_width() == 900 and imported_img.get_height() == 450
+	ok = ok and _import_gallery_photo("user://photos/nie-ma-takiego.jpg") == ""
 	# 3 poprawki: duze menu kategorii, duza strzalka wstecz
 	var picker := _category_picker(0)
 	ok = ok and picker.custom_minimum_size.y >= 110
