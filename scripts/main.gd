@@ -16,8 +16,8 @@ const WHITE := Color(0.97, 0.97, 0.97)
 const MUTED := Color(0.62, 0.62, 0.66)
 const RED := Color(1.0, 0.45, 0.4)
 
-var foods: Array = []  # [{name, category, kcal, icon}]
-var days: Dictionary = {}  # "2026-12-23" -> [{meal, name, kcal, portions, icon}]
+var foods: Array = []  # [{name, category, kcal, icon, ingredients?: [{name, kcal}]}]
+var days: Dictionary = {}  # "2026-12-23" -> [{meal, name, kcal, portions, icon, ingredients?}]
 var today_key := ""
 var view := "day"  # day | add | foods | create | stats
 var stats_date := ""
@@ -28,12 +28,14 @@ var add_food_idx := -1
 var add_portions := 1
 var add_category := 0
 var add_error := ""
+var add_excluded: Array = []  # bool per skladnik wybranego dania (true = odjety)
 # stan formularza tworzenia jedzenia
 var create_name := ""
 var create_kcal := ""
 var create_category := 0
 var create_icon := "🥞"
 var create_error := ""
+var create_ingredients: Array = []  # opcjonalnie: [{name: String, kcal: String}]
 
 var root: VBoxContainer
 var fab: Button
@@ -146,10 +148,39 @@ func meal_count(key: String, meal: String) -> int:
 			n += int(e.get("portions", 1))
 	return n
 
-func create_food(food_name: String, category: String, kcal: int, icon: String) -> bool:
-	if food_name.strip_edges() == "" or kcal <= 0 or not (category in MEALS):
+func food_ingredients(fd: Dictionary) -> Array:
+	var ing = fd.get("ingredients", [])
+	return ing if ing is Array else []
+
+func ingredients_kcal(ingredients: Array, excluded: Array = []) -> int:
+	var sum := 0
+	for i in ingredients.size():
+		if i < excluded.size() and bool(excluded[i]):
+			continue
+		sum += int(ingredients[i].get("kcal", 0))
+	return sum
+
+func food_kcal(fd: Dictionary) -> int:
+	# Danie ze skladnikami: kcal porcji = suma skladnikow. Bez: wpisane kcal.
+	var ing := food_ingredients(fd)
+	return ingredients_kcal(ing) if not ing.is_empty() else int(fd.get("kcal", 0))
+
+func create_food(food_name: String, category: String, kcal: int, icon: String, ingredients: Array = []) -> bool:
+	if food_name.strip_edges() == "" or not (category in MEALS):
 		return false
-	foods.append({"name": food_name.strip_edges(), "category": category, "kcal": kcal, "icon": icon})
+	var clean: Array = []
+	for ing in ingredients:
+		if ing is Dictionary and str(ing.get("name", "")).strip_edges() != "" and int(ing.get("kcal", 0)) > 0:
+			clean.append({"name": str(ing["name"]).strip_edges(), "kcal": int(ing["kcal"])})
+	if ingredients.size() != clean.size():
+		return false  # skladnik bez nazwy albo bez kcal
+	var total := ingredients_kcal(clean) if not clean.is_empty() else kcal
+	if total <= 0:
+		return false
+	var fd := {"name": food_name.strip_edges(), "category": category, "kcal": total, "icon": icon}
+	if not clean.is_empty():
+		fd["ingredients"] = clean
+	foods.append(fd)
 	_save_data()
 	return true
 
@@ -158,16 +189,31 @@ func delete_food(index: int) -> void:
 		foods.remove_at(index)
 		_save_data()
 
-func add_entry_from_food(food_idx: int, category: String, portions: int) -> bool:
+func add_entry_from_food(food_idx: int, category: String, portions: int, excluded: Array = []) -> bool:
 	# Dodawac mozna tylko do dzis i tylko z utworzonego jedzenia.
+	# excluded: odjete skladniki dania (np. bez mizerii). Bez skladnikow dziala jak wczesniej.
 	if view != "add" and view != "day":
 		return false
 	if food_idx < 0 or food_idx >= foods.size() or portions <= 0 or not (category in MEALS):
 		return false
 	var fd: Dictionary = foods[food_idx]
+	var ing := food_ingredients(fd)
+	var kcal := food_kcal(fd)
+	var kept: Array = []
+	if not ing.is_empty():
+		kcal = ingredients_kcal(ing, excluded)
+		for i in ing.size():
+			if i < excluded.size() and bool(excluded[i]):
+				continue
+			kept.append({"name": str(ing[i].get("name", "")), "kcal": int(ing[i].get("kcal", 0))})
+	if kcal <= 0:
+		return false  # odjeto wszystkie skladniki
+	var entry := {"meal": category, "name": str(fd.get("name", "")), "kcal": kcal,
+		"portions": portions, "icon": str(fd.get("icon", "🍽️"))}
+	if not kept.is_empty():
+		entry["ingredients"] = kept
 	var arr := entries_for(today_key).duplicate()
-	arr.append({"meal": category, "name": str(fd.get("name", "")), "kcal": int(fd.get("kcal", 0)),
-		"portions": portions, "icon": str(fd.get("icon", "🍽️"))})
+	arr.append(entry)
 	days[today_key] = arr
 	_save_data()
 	return true
@@ -235,6 +281,7 @@ func _field(placeholder: String, text: String, number: bool = false) -> LineEdit
 	le.placeholder_text = placeholder
 	le.text = text
 	le.custom_minimum_size = Vector2(0, 84)
+	le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	le.add_theme_font_size_override("font_size", 34)
 	le.add_theme_color_override("font_color", WHITE)
 	le.add_theme_color_override("font_placeholder_color", MUTED)
@@ -385,6 +432,12 @@ func _screen_day() -> void:
 				var txt := "%s %s" % [str(e.get("icon", "🍽️")), str(e.get("name", ""))]
 				if portions > 1:
 					txt += " ×%d" % portions
+				var e_ing := food_ingredients(e)
+				if not e_ing.is_empty():
+					var names: Array = []
+					for ing in e_ing:
+						names.append(str(ing.get("name", "")))
+					txt += "\n      " + " + ".join(names)
 				var el := _label("    " + txt, 29)
 				el.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				er.add_child(el)
@@ -436,19 +489,41 @@ func _screen_add() -> void:
 		var fd: Dictionary = foods[i]
 		var sel := i == add_food_idx
 		var b := _button("%s  %s\n%s • %d kcal / porcja" % [str(fd.get("icon", "🍽️")), str(fd.get("name", "")),
-			str(fd.get("category", "")), int(fd.get("kcal", 0))],
+			str(fd.get("category", "")), food_kcal(fd)],
 			CARD2 if sel else CARD, YELLOW if sel else WHITE, 30, 22)
 		b.custom_minimum_size = Vector2(0, 104)
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		var cap: int = i
 		b.pressed.connect(func() -> void:
 			add_food_idx = cap
+			add_excluded = []
 			add_category = MEALS.find(str(foods[cap].get("category", "Śniadanie")))
 			if add_category < 0:
 				add_category = 0
 			add_error = ""
 			_refresh())
 		v.add_child(b)
+	# skladniki wybranego dania (opcjonalne): mozna odjac np. mizerie
+	if add_food_idx >= 0 and add_food_idx < foods.size():
+		var sel_ing := food_ingredients(foods[add_food_idx])
+		if not sel_ing.is_empty():
+			while add_excluded.size() < sel_ing.size():
+				add_excluded.append(false)
+			v.add_child(_label("Składniki (odznacz, żeby odjąć):", 28, MUTED))
+			for i in sel_ing.size():
+				var ing: Dictionary = sel_ing[i]
+				var off: bool = bool(add_excluded[i])
+				var ib := _button("%s  %s — %d kcal" % ["⬜" if off else "✅", str(ing.get("name", "")), int(ing.get("kcal", 0))],
+					CARD, MUTED if off else WHITE, 29, 20)
+				ib.custom_minimum_size = Vector2(0, 76)
+				ib.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				var cap_i: int = i
+				ib.pressed.connect(func() -> void:
+					add_excluded[cap_i] = not bool(add_excluded[cap_i])
+					add_error = ""
+					_refresh())
+				v.add_child(ib)
+			v.add_child(_label("Razem porcja: %d kcal" % ingredients_kcal(sel_ing, add_excluded), 30, YELLOW))
 	v.add_child(_label("Ilość porcji", 28, MUTED))
 	var prow := HBoxContainer.new()
 	prow.add_theme_constant_override("separation", 14)
@@ -478,8 +553,11 @@ func _screen_add() -> void:
 			add_error = "Najpierw wybierz jedzenie z listy."
 			_refresh()
 			return
-		if add_entry_from_food(add_food_idx, MEALS[add_category], add_portions):
+		if add_entry_from_food(add_food_idx, MEALS[add_category], add_portions, add_excluded):
 			view = "day"
+			_refresh()
+		else:
+			add_error = "Zostaw chociaż jeden składnik."
 			_refresh())
 	v.add_child(save)
 
@@ -502,7 +580,13 @@ func _screen_foods() -> void:
 		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		h.add_child(info)
 		info.add_child(_label(str(fd.get("name", "")), 34))
-		info.add_child(_label("%s • %d kcal / porcja" % [str(fd.get("category", "")), int(fd.get("kcal", 0))], 27, MUTED))
+		info.add_child(_label("%s • %d kcal / porcja" % [str(fd.get("category", "")), food_kcal(fd)], 27, MUTED))
+		var f_ing := food_ingredients(fd)
+		if not f_ing.is_empty():
+			var parts: Array = []
+			for ing in f_ing:
+				parts.append("%s %d" % [str(ing.get("name", "")), int(ing.get("kcal", 0))])
+			info.add_child(_label(" + ".join(parts) + " kcal", 25, MUTED))
 		var del := _button("✕", CARD2, RED, 26, 16)
 		del.custom_minimum_size = Vector2(62, 62)
 		var cap: int = i
@@ -538,6 +622,11 @@ func _screen_create() -> void:
 	for ic in FOOD_ICONS:
 		var b := _button(ic, CARD2 if ic == create_icon else CARD, WHITE, 36, 16)
 		b.custom_minimum_size = Vector2(74, 74)
+		for state in ["normal", "hover", "pressed"]:
+			var st: StyleBoxFlat = b.get_theme_stylebox(state).duplicate()
+			st.content_margin_left = 2
+			st.content_margin_right = 2
+			b.add_theme_stylebox_override(state, st)
 		var cap: String = ic
 		b.pressed.connect(func() -> void: create_icon = cap; _refresh())
 		grid.add_child(b)
@@ -546,17 +635,52 @@ func _screen_create() -> void:
 	var name_field := _field("Naleśniki", create_name)
 	name_field.text_changed.connect(func(t: String) -> void: create_name = t)
 	v.add_child(name_field)
-	v.add_child(_label("Kalorie na porcję", 28, MUTED))
-	var kcal_row := HBoxContainer.new()
-	kcal_row.add_theme_constant_override("separation", 12)
-	v.add_child(kcal_row)
-	var kcal_field := _field("350", create_kcal, true)
-	kcal_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	kcal_field.text_changed.connect(func(t: String) -> void: create_kcal = t)
-	kcal_row.add_child(kcal_field)
-	var unit := _label("kcal", 30, MUTED)
-	unit.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	kcal_row.add_child(unit)
+	if create_ingredients.is_empty():
+		v.add_child(_label("Kalorie na porcję", 28, MUTED))
+		var kcal_row := HBoxContainer.new()
+		kcal_row.add_theme_constant_override("separation", 12)
+		v.add_child(kcal_row)
+		var kcal_field := _field("350", create_kcal, true)
+		kcal_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		kcal_field.text_changed.connect(func(t: String) -> void: create_kcal = t)
+		kcal_row.add_child(kcal_field)
+		var unit := _label("kcal", 30, MUTED)
+		unit.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		kcal_row.add_child(unit)
+	# skladniki OPCJONALNE: w niektorych daniach nie trzeba
+	v.add_child(_label("Składniki (opcjonalnie, np. ziemniaki + mięso + mizeria):", 28, MUTED))
+	for i in create_ingredients.size():
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		v.add_child(row)
+		var ing_name := _field("składnik", str(create_ingredients[i].get("name", "")))
+		ing_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var cap_n: int = i
+		ing_name.text_changed.connect(func(t: String) -> void: create_ingredients[cap_n]["name"] = t)
+		row.add_child(ing_name)
+		var ing_kcal := _field("kcal", str(create_ingredients[i].get("kcal", "")), true)
+		ing_kcal.custom_minimum_size = Vector2(150, 84)
+		ing_kcal.size_flags_horizontal = Control.SIZE_SHRINK_END
+		ing_kcal.text_changed.connect(func(t: String) -> void: create_ingredients[cap_n]["kcal"] = t)
+		row.add_child(ing_kcal)
+		var del_ing := _button("✕", CARD2, RED, 26, 16)
+		del_ing.custom_minimum_size = Vector2(62, 84)
+		del_ing.pressed.connect(func() -> void:
+			create_ingredients.remove_at(cap_n)
+			_refresh())
+		row.add_child(del_ing)
+	var add_ing := _button("+ Dodaj składnik", CARD, YELLOW, 29, 20)
+	add_ing.custom_minimum_size = Vector2(0, 76)
+	add_ing.pressed.connect(func() -> void:
+		create_ingredients.append({"name": "", "kcal": ""})
+		create_error = ""
+		_refresh())
+	v.add_child(add_ing)
+	if not create_ingredients.is_empty():
+		var ing_sum := 0
+		for ing in create_ingredients:
+			ing_sum += int(str(ing.get("kcal", "")).strip_edges())
+		v.add_child(_label("Razem porcja: %d kcal (suma składników)" % ing_sum, 30, YELLOW))
 	v.add_child(_label("Kategoria", 28, MUTED))
 	var picker := _category_picker(create_category)
 	picker.item_selected.connect(func(i: int) -> void: create_category = i)
@@ -571,15 +695,23 @@ func _screen_create() -> void:
 			create_error = "Wpisz nazwę produktu."
 			_refresh()
 			return
-		if kcal <= 0:
+		var ing_list: Array = []
+		for ing in create_ingredients:
+			ing_list.append({"name": str(ing.get("name", "")).strip_edges(),
+				"kcal": int(str(ing.get("kcal", "")).strip_edges())})
+		if ing_list.is_empty() and kcal <= 0:
 			create_error = "Wpisz kalorie na porcję, np. 350."
 			_refresh()
 			return
-		if create_food(create_name, MEALS[create_category], kcal, create_icon):
+		if create_food(create_name, MEALS[create_category], kcal, create_icon, ing_list):
 			create_name = ""
 			create_kcal = ""
+			create_ingredients = []
 			create_error = ""
 			view = "foods"
+			_refresh()
+		else:
+			create_error = "Każdy składnik musi mieć nazwę i kalorie."
 			_refresh())
 	v.add_child(save)
 
@@ -648,7 +780,8 @@ func _shots() -> void:
 	foods = [
 		{"name": "Naleśniki", "category": "Śniadanie", "kcal": 320, "icon": "🥞"},
 		{"name": "Zupa pomidorowa", "category": "Obiad", "kcal": 640, "icon": "🍲"},
-		{"name": "Kotlet z ziemniakami", "category": "Drugie danie", "kcal": 420, "icon": "🍗"},
+		{"name": "Kotlet z ziemniakami", "category": "Drugie danie", "kcal": 420, "icon": "🍗",
+			"ingredients": [{"name": "ziemniaki", "kcal": 180}, {"name": "mięso", "kcal": 200}, {"name": "mizeria", "kcal": 40}]},
 		{"name": "Babeczka", "category": "Przekąski", "kcal": 210, "icon": "🧁"},
 		{"name": "Kanapki", "category": "Kolacja", "kcal": 390, "icon": "🥪"},
 	]
@@ -660,13 +793,28 @@ func _shots() -> void:
 		{"meal": "Kolacja", "name": "Kanapki", "kcal": 390, "portions": 1, "icon": "🥪"},
 	]}
 	var plan := [["day", "podglad-dzien.png"], ["add", "podglad-dodaj.png"],
-		["foods", "podglad-jedzenie.png"], ["stats", "podglad-statystyki.png"]]
+		["foods", "podglad-jedzenie.png"], ["stats", "podglad-statystyki.png"],
+		["add_ing", "podglad-skladniki.png"], ["create_ing", "podglad-tworzenie-skladniki.png"]]
 	for step in plan:
 		view = step[0]
 		if view == "add":
 			add_food_idx = 0
+			add_excluded = []
 			add_category = 0
 			add_portions = 1
+		elif view == "add_ing":
+			view = "add"
+			add_food_idx = 2
+			add_excluded = [false, false, true]  # bez mizerii
+			add_category = 2
+			add_portions = 1
+		elif view == "create_ing":
+			view = "create"
+			create_name = "Kotlet z ziemniakami"
+			create_category = 2
+			create_icon = "🍗"
+			create_ingredients = [{"name": "ziemniaki", "kcal": "180"},
+				{"name": "mięso", "kcal": "200"}, {"name": "mizeria", "kcal": "40"}]
 		_refresh()
 		await RenderingServer.frame_post_draw
 		await RenderingServer.frame_post_draw
@@ -709,6 +857,24 @@ func _self_test() -> void:
 	view = "day"
 	delete_entry(0)
 	ok = ok and total_for(today_key) == 300
+	# skladniki opcjonalne: danie z ziemniakami/miesem/mizeria
+	view = "foods"
+	ok = ok and create_food("Kotlet z ziemniakami", "Drugie danie", 0, "🍗",
+		[{"name": "ziemniaki", "kcal": 180}, {"name": "mięso", "kcal": 200}, {"name": "mizeria", "kcal": 40}])
+	var dish_idx := foods.size() - 1
+	ok = ok and food_kcal(foods[dish_idx]) == 420
+	ok = ok and not create_food("Zle", "Obiad", 0, "🍲", [{"name": "", "kcal": 50}])
+	ok = ok and not create_food("Zle", "Obiad", 0, "🍲", [{"name": "cos", "kcal": 0}])
+	view = "add"
+	ok = ok and add_entry_from_food(dish_idx, "Drugie danie", 1, [false, false, true])  # bez mizerii
+	ok = ok and total_for(today_key) == 300 + 380
+	ok = ok and food_ingredients(entries_for(today_key)[-1]).size() == 2
+	ok = ok and not add_entry_from_food(dish_idx, "Drugie danie", 1, [true, true, true])
+	ok = ok and add_entry_from_food(dish_idx, "Drugie danie", 1)  # wszystkie skladniki
+	ok = ok and total_for(today_key) == 300 + 380 + 420
+	# danie bez skladnikow dalej jak wczesniej (jedna porcja kcal)
+	ok = ok and add_entry_from_food(0, "Obiad", 1)
+	ok = ok and total_for(today_key) == 300 + 380 + 420 + 300
 	_load_data()
 	view = "day"
 	_refresh()
