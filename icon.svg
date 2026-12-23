@@ -1,8 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-<rect width="256" height="256" rx="56" fill="#2e9e5b"/>
-<circle cx="128" cy="132" r="78" fill="#ffffff"/>
-<circle cx="128" cy="132" r="58" fill="#ffe9b8"/>
-<path d="M128 58c8-24 30-36 52-34-2 24-18 42-44 44" fill="#57c46a"/>
-<path d="M128 66c-4-16-18-26-34-27 3 18 14 30 30 32" fill="#7ed957"/>
-<text x="128" y="150" font-family="Arial" font-size="44" font-weight="bold" fill="#2e7d4f" text-anchor="middle">kcal</text>
+<rect width="256" height="256" rx="56" fill="#ffd21f"/>
+<path d="M70 52c-6 78 44 138 122 150-70 22-148-34-154-118-1-14 12-28 32-32z" fill="#ffe45c" stroke="#141414" stroke-width="7" stroke-linejoin="round"/>
+<path d="M70 52c14 4 24 16 27 30" fill="none" stroke="#141414" stroke-width="7" stroke-linecap="round"/>
+<circle cx="112" cy="128" r="7" fill="#141414"/>
+<circle cx="148" cy="140" r="7" fill="#141414"/>
+<path d="M118 152c8 8 22 9 32 2" fill="none" stroke="#141414" stroke-width="6" stroke-linecap="round"/>
+<circle cx="98" cy="146" r="9" fill="#ffb3c1" opacity="0.8"/>
+<circle cx="162" cy="158" r="9" fill="#ffb3c1" opacity="0.8"/>
 </svg>

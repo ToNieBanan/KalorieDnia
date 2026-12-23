@@ -22,5 +22,5 @@ pointing/emulate_mouse_from_touch=true
 [rendering]
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-environment/defaults/default_clear_color=Color(0.98, 0.97, 0.93, 1)
+environment/defaults/default_clear_color=Color(0.04, 0.04, 0.05, 1)
 textures/vram_compression/import_etc2_astc=true
